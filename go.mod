@@ -1,6 +1,8 @@
 module github.com/zeisthq/zeist-pki
 
-go 1.27.0
+go 1.28
+
+toolchain go1.28-a28ebaf5c59c
 
 godebug tlssigalgscert=0
 

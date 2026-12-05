@@ -8,6 +8,9 @@ than expanding the project into a general certificate-management platform.
 
 ## Development expectations
 
+Set up the pinned Go compiler before running local checks. See
+[Build from source](README.md#build-from-source).
+
 - Keep portable packages free of Kubernetes imports. Kubernetes code belongs
   under `integration/kubernetes`.
 - Never log, serialize into diagnostics, or add test fixtures containing real

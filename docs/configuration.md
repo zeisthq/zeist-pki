@@ -76,6 +76,10 @@ A runnable, generic version of this configuration is available at
 no credentials, private keys, or product-specific resource names.
 
 The webhook fields contain all platform-specific selectors and resource names.
+The Kubernetes adapter binds the webhook profile to the fixed domain name
+`webhook`. That name identifies its issuer state and publication targets.
+Portable integrations can choose their own domain names.
+
 The canary resource path names one pre-created object. The probe gets this
 object and changes only the configured annotation in a dry-run update.
 

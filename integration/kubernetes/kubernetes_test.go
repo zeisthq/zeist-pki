@@ -59,6 +59,9 @@ func TestPrivateStateRejectsClassicalAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := rotation.State{Active: rootFromMaterial(classical)}
+	if _, err := store.Save(ctx, "admission", state, ""); err == nil {
+		t.Fatal("saved an ECDSA root under a service domain name")
+	}
 	if _, err := store.Save(ctx, "webhook", state, ""); err != nil {
 		t.Fatal(err)
 	}

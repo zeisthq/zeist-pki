@@ -47,6 +47,9 @@ func (i Issuer) now() time.Time {
 // material. Empty fixed-name placeholders are intentionally allowed so a
 // least-privilege deployment can pre-create them.
 func (i Issuer) GuardBootstrap(ctx context.Context, domain rotation.Domain) error {
+	if err := validateWebhookDomain(domain); err != nil {
+		return err
+	}
 	if domain.Profile == rotation.ProfileWebhook {
 		if err := i.Names.validateWebhookCanary(); err != nil {
 			return err
@@ -133,6 +136,9 @@ func (i Issuer) guardEmptyWebhookTrust(ctx context.Context, name string) error {
 // CreateRoot issues a new independent root for the domain. StateStore persists
 // its opaque authority before the reconciler requests any leaf issuance.
 func (i Issuer) CreateRoot(_ context.Context, domain rotation.Domain) (rotation.Root, error) {
+	if err := validateWebhookDomain(domain); err != nil {
+		return rotation.Root{}, err
+	}
 	issue := pki.IssueRoot
 	if domain.Profile == rotation.ProfileWebhook {
 		issue = pki.IssueWebhookRoot
@@ -152,6 +158,9 @@ func (i Issuer) CreateRoot(_ context.Context, domain rotation.Domain) (rotation.
 // after publication, existing outputs bearing that exact operation identity
 // are parsed and reused instead of minting a different leaf generation.
 func (i Issuer) Issue(ctx context.Context, request rotation.IssueRequest) (rotation.Publication, error) {
+	if err := validateWebhookDomain(request.Domain); err != nil {
+		return rotation.Publication{}, err
+	}
 	if request.Domain.Profile == rotation.ProfileWebhook {
 		if err := i.Names.validateWebhookCanary(); err != nil {
 			return rotation.Publication{}, err
@@ -712,9 +721,20 @@ func bundleFingerprint(certificates []*x509.Certificate) string {
 	return "sha256:" + hex.EncodeToString(digest.Sum(nil))
 }
 
-// The configuration reserves the webhook domain name for Kubernetes admission.
+// StateStore and Publisher route by domain name.
+func validateWebhookDomain(domain rotation.Domain) error {
+	switch {
+	case domain.Profile == rotation.ProfileWebhook && domain.Name != webhookDomainName:
+		return fmt.Errorf("Kubernetes webhook profile requires domain name %q, got %q", webhookDomainName, domain.Name)
+	case domain.Name == webhookDomainName && domain.Profile != rotation.ProfileWebhook:
+		return fmt.Errorf("Kubernetes domain %q requires the webhook profile, got %q", domain.Name, domain.Profile)
+	default:
+		return nil
+	}
+}
+
 func domainCertificateProfile(domain string) pki.Profile {
-	if domain == "webhook" {
+	if domain == webhookDomainName {
 		return pki.ProfileWebhook
 	}
 	return pki.ProfileServer

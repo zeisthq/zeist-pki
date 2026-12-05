@@ -1,6 +1,7 @@
 # Portable library example
 
-Run this example from the repository root:
+Set up the [pinned Go compiler](../../README.md#build-from-source). Use the
+same shell to run this example from the repository root.
 
 ```sh
 go run ./examples/generic

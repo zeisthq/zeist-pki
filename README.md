@@ -70,9 +70,28 @@ acts only on one or more named domains and requires the observed active-root
 fingerprint for each selected domain. Repeat `--domain` and its matching
 confirmation to recover another independent trust domain.
 
+## Build from source
+
+Local builds, tests, and examples use the pinned Go compiler
+`go1.28-a28ebaf5c59c`. This revision supports the TLS setting that lets Go
+and OpenSSL use ML-DSA certificates together.
+
+The setup script needs a `go` command on `PATH`. It uses Go 1.27.4 to build
+the pinned compiler. Run these commands from the repository root.
+
+```sh
+bash hack/go-toolchain.sh "$PWD/bin/zeist-go"
+export PATH="$PWD/bin/zeist-go/bin:$PATH"
+export GOTOOLCHAIN=local
+go version
+```
+
+The version must start with `go version go1.28-a28ebaf5c59c`.
+
 ## Quick start
 
-Inspect a configuration without contacting Kubernetes:
+After selecting the pinned compiler, use the same shell to run the offline
+plan and portable example.
 
 ```sh
 go run ./cmd/zeist-pki plan --config examples/kubernetes/pki.yaml --offline

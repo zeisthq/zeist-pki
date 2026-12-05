@@ -35,6 +35,7 @@ const (
 	activeCAKeyKey    = "active-ca.key"
 	candidateCAKey    = "candidate-ca.crt"
 	candidateCAKeyKey = "candidate-ca.key"
+	webhookDomainName = "webhook"
 
 	annotationDomain           = contractv1.DomainAnnotation
 	annotationGeneration       = contractv1.GenerationAnnotation
@@ -446,6 +447,9 @@ type Discoverer struct {
 
 // Discover implements rotation.Discoverer.
 func (d Discoverer) Discover(ctx context.Context, domain rotation.Domain) ([]rotation.Target, error) {
+	if err := validateWebhookDomain(domain); err != nil {
+		return nil, err
+	}
 	switch domain.Profile {
 	case rotation.ProfileWebhook:
 		// The API-server canary is necessary but not sufficient: every Ready
@@ -639,7 +643,7 @@ func (p Publisher) Publish(ctx context.Context, publication rotation.Publication
 		return err
 	}
 	switch publication.Domain {
-	case "webhook":
+	case webhookDomainName:
 		if err := p.requireWebhookCanary(); err != nil {
 			return err
 		}
