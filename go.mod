@@ -1,8 +1,10 @@
 module github.com/zeisthq/zeist-pki
 
-go 1.26.0
+go 1.28
 
-toolchain go1.26.10
+toolchain go1.28-a28ebaf5c59c
+
+godebug tlssigalgscert=0
 
 require (
 	github.com/zeisthq/zeist-pki/contract v1.0.0

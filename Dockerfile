@@ -1,13 +1,15 @@
 # syntax=docker/dockerfile:1
 
-FROM --platform=$BUILDPLATFORM golang:1.26.10-bookworm@sha256:23ce71337b726608afb1bc00986e630a05034a87a87ea1fc2cd1ae5cf33387eb AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS build
+COPY hack/go-toolchain.sh /tmp/go-toolchain.sh
+RUN bash /tmp/go-toolchain.sh /opt/zeist-go
+ENV PATH=/opt/zeist-go/bin:${PATH} GOTOOLCHAIN=local
 
-ENV GOTOOLCHAIN=local
 
 WORKDIR /src
 
 COPY go.mod go.sum ./
-RUN test "$(go env GOVERSION)" = go1.26.10 && go mod download
+RUN test "$(go env GOVERSION)" = go1.28-a28ebaf5c59c && go mod download
 
 COPY . .
 

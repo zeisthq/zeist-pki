@@ -76,6 +76,10 @@ A runnable, generic version of this configuration is available at
 no credentials, private keys, or product-specific resource names.
 
 The webhook fields contain all platform-specific selectors and resource names.
+The Kubernetes adapter binds the webhook profile to the fixed domain name
+`webhook`. That name identifies its issuer state and publication targets.
+Portable integrations can choose their own domain names.
+
 The canary resource path names one pre-created object. The probe gets this
 object and changes only the configured annotation in a dry-run update.
 
@@ -104,7 +108,8 @@ safe defaults.
 | Begin leaf renewal | 30 days before leaf expiry |
 | Minimum dual-trust overlap | 30 days |
 | NotBefore backdating / clock skew allowance | 5 minutes |
-| Key algorithm | ECDSA P-256 |
+| Runner and service key algorithm | ML-DSA-65 |
+| Admission webhook key algorithm | ECDSA P-256 |
 
 Leaf validity is always bounded by the issuing root’s validity. The command
 does not expose an arbitrary issuer or arbitrary certificate-template API.
@@ -142,12 +147,40 @@ cluster uses another DNS suffix.
 
 Each Ready consumer uses its Pod UID as its exact target identity. The target
 IDs are `server:<pod-uid>` and `client:<pod-uid>`. A changed target set restarts
-the current proof phase. The live probe uses TLS 1.3 and the published client
-identity. It verifies the exact published server leaf.
+the current proof phase. The live probe uses the published client identity on a fresh TLS 1.3 connection
+with X25519MLKEM768 key exchange. It verifies the exact published server leaf
+and requires an HTTP reply to `HEAD /`. HTTP/2 and HTTP/1.1 are supported.
+The node probe calls `/v2/status` and requires HTTP 200.
 
 The webhook and runner trust domains have independent roots. Routine leaf
 renewal reuses the active root. A root rollover is a staged, stateful operation
 that enters dual trust before candidate-signed leaves are activated.
+
+## One-time private issuer replacement on a disposable development cell
+
+Schedule one maintenance window for the selected private domains. Drain the
+cell's workloads and stop the issuer writer. Record the existing public
+certificate fingerprints. Preserve the webhook state, canary Secrets, and
+admission trust bundles.
+
+Use the inventory to identify each selected domain's state Secret
+(`zeist-<domain>-pki-state`) and its server and client output Secrets.
+Reset these exact Secrets to the deployment's empty bootstrap state.
+The bootstrap guard refuses to create a new root while any old data survives.
+Use `apply --domain <name>` for each selected domain, or repeat the flag in one
+invocation. The node domain requires a selected Node with an InternalIP.
+
+If your consumers use an authenticated worker handoff, keep the current
+consumers available with their last valid credentials until the worker
+releases its listeners. Start the new worker with the new material. Confirm
+its identity on a fresh ML-DSA-65 connection to the stable listener. Then
+switch the controller to the new material to finish the handoff.
+
+Start the other upgraded consumers and resume the issuer with the new image.
+Check the consumer acknowledgements and live probes. Test each actual client,
+including rejection of an old client identity, and verify that the predecessor
+workers have retired. Subsequent ML-DSA-65 root rollovers use the normal rotation
+protocol.
 
 ## Command output
 

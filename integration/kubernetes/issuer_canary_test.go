@@ -17,13 +17,46 @@ import (
 	"github.com/zeisthq/zeist-pki/rotation"
 )
 
+func TestIssuerRejectsMismatchedWebhookDomain(t *testing.T) {
+	tests := []struct {
+		name    string
+		profile rotation.Profile
+		want    string
+	}{
+		{name: "admission", profile: rotation.ProfileWebhook, want: `requires domain name "webhook"`},
+		{name: "webhook", profile: rotation.ProfileServiceMTLS, want: "requires the webhook profile"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			domain := rotation.Domain{
+				Name: tt.name, Profile: tt.profile,
+				ConfigurationHash: "sha256:config", Policy: rotation.DefaultPolicy(),
+			}
+			if err := domain.Validate(); err != nil {
+				t.Fatalf("portable domain validation failed: %v", err)
+			}
+			issuer := Issuer{}
+			if err := issuer.GuardBootstrap(ctx, domain); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("GuardBootstrap() error = %v, want %q", err, tt.want)
+			}
+			if _, err := issuer.CreateRoot(ctx, domain); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("CreateRoot() error = %v, want %q", err, tt.want)
+			}
+			if _, err := issuer.Issue(ctx, rotation.IssueRequest{Domain: domain}); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("Issue() error = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
 func TestIssuerSignsDualTrustCanaryWithCandidateRoot(t *testing.T) {
 	now := time.Date(2026, time.August, 12, 12, 0, 0, 0, time.UTC)
-	active, err := pki.IssueRoot(pki.RootOptions{CommonName: "active", Validity: 365 * 24 * time.Hour, Now: now})
+	active, err := pki.IssueWebhookRoot(pki.RootOptions{CommonName: "active", Validity: 365 * 24 * time.Hour, Now: now})
 	if err != nil {
 		t.Fatal(err)
 	}
-	candidate, err := pki.IssueRoot(pki.RootOptions{CommonName: "candidate", Validity: 365 * 24 * time.Hour, Now: now})
+	candidate, err := pki.IssueWebhookRoot(pki.RootOptions{CommonName: "candidate", Validity: 365 * 24 * time.Hour, Now: now})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,11 +226,11 @@ func TestIssuerBootstrapGuardAllowsEmptyFixedPlaceholders(t *testing.T) {
 
 func TestIssuerRejectsCandidateOutsideDualTrustBundle(t *testing.T) {
 	now := time.Date(2026, time.August, 12, 12, 0, 0, 0, time.UTC)
-	active, err := pki.IssueRoot(pki.RootOptions{CommonName: "active", Validity: 365 * 24 * time.Hour, Now: now})
+	active, err := pki.IssueWebhookRoot(pki.RootOptions{CommonName: "active", Validity: 365 * 24 * time.Hour, Now: now})
 	if err != nil {
 		t.Fatal(err)
 	}
-	candidate, err := pki.IssueRoot(pki.RootOptions{CommonName: "candidate", Validity: 365 * 24 * time.Hour, Now: now})
+	candidate, err := pki.IssueWebhookRoot(pki.RootOptions{CommonName: "candidate", Validity: 365 * 24 * time.Hour, Now: now})
 	if err != nil {
 		t.Fatal(err)
 	}

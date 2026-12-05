@@ -300,11 +300,11 @@ func TestRecovererRejectsInvalidOrExpiredExtraMTLSTrustRoot(t *testing.T) {
 func TestRecovererRejectsExpiredExtraWebhookTrustRoot(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, time.August, 12, 12, 0, 0, 0, time.UTC)
-	active, err := pki.IssueRoot(pki.RootOptions{CommonName: "active", Validity: 365 * 24 * time.Hour, Now: now})
+	active, err := pki.IssueWebhookRoot(pki.RootOptions{CommonName: "active", Validity: 365 * 24 * time.Hour, Now: now})
 	if err != nil {
 		t.Fatal(err)
 	}
-	expired, err := pki.IssueRoot(pki.RootOptions{CommonName: "expired", Validity: 365 * 24 * time.Hour, Now: now.AddDate(-2, 0, 0)})
+	expired, err := pki.IssueWebhookRoot(pki.RootOptions{CommonName: "expired", Validity: 365 * 24 * time.Hour, Now: now.AddDate(-2, 0, 0)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,7 +361,7 @@ func recoveryTrustBundle(t *testing.T, certificates ...*x509.Certificate) []byte
 func TestRecovererRetainsPrimaryWebhookAndReplacesCanaryWithCandidateLeaf(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, time.August, 12, 12, 0, 0, 0, time.UTC)
-	active, err := pki.IssueRoot(pki.RootOptions{CommonName: "active", Validity: 365 * 24 * time.Hour, Now: now})
+	active, err := pki.IssueWebhookRoot(pki.RootOptions{CommonName: "active", Validity: 365 * 24 * time.Hour, Now: now})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -477,7 +477,7 @@ func TestRecovererRetainsPrimaryWebhookAndReplacesCanaryWithCandidateLeaf(t *tes
 func TestRecovererAcceptsLegacyEmptyCanaryAndPublishesCandidateProof(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, time.August, 12, 12, 0, 0, 0, time.UTC)
-	active, err := pki.IssueRoot(pki.RootOptions{CommonName: "active", Validity: 365 * 24 * time.Hour, Now: now})
+	active, err := pki.IssueWebhookRoot(pki.RootOptions{CommonName: "active", Validity: 365 * 24 * time.Hour, Now: now})
 	if err != nil {
 		t.Fatal(err)
 	}

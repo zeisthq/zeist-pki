@@ -1,6 +1,7 @@
 package kubernetes
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -161,6 +162,9 @@ func serviceProbeTLSConfig(ctx context.Context, client kubernetes.Interface, con
 	if bundleFingerprint(roots) != expectedClient.TrustFingerprint || expectedServer.TrustFingerprint != expectedClient.TrustFingerprint {
 		return nil, fmt.Errorf("published service trust fingerprint does not match verification request")
 	}
+	if err := pki.ValidateLeaf(clientLeaf, roots, pki.ProfileClient, time.Now()); err != nil {
+		return nil, fmt.Errorf("validate service probe client: %w", err)
+	}
 	tlsCertificate, err := tls.X509KeyPair(secret.Data["tls.crt"], secret.Data["tls.key"])
 	if err != nil {
 		return nil, fmt.Errorf("load published service client key pair: %w", err)
@@ -171,10 +175,13 @@ func serviceProbeTLSConfig(ctx context.Context, client kubernetes.Interface, con
 	}
 	serverName, _ := serviceDNSNames(configured)
 	return &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		ServerName:   serverName,
-		RootCAs:      pool,
-		Certificates: []tls.Certificate{tlsCertificate},
+		MinVersion:       tls.VersionTLS13,
+		MaxVersion:       tls.VersionTLS13,
+		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
+		NextProtos:       []string{"h2", "http/1.1"},
+		ServerName:       serverName,
+		RootCAs:          pool,
+		Certificates:     []tls.Certificate{tlsCertificate},
 		VerifyPeerCertificate: func(rawCertificates [][]byte, _ [][]*x509.Certificate) error {
 			return verifyPeerFingerprint(rawCertificates, expectedServer.LeafFingerprint, "service")
 		},
@@ -182,13 +189,45 @@ func serviceProbeTLSConfig(ctx context.Context, client kubernetes.Interface, con
 }
 
 func probeServiceTLSWithDial(ctx context.Context, tlsConfig *tls.Config, dial func(context.Context, *tls.Config) (*tls.Conn, error)) error {
-	connection, err := dial(ctx, tlsConfig)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	// TLS 1.3 clients can finish the handshake before the server rejects their
+	// certificate. A read-only request must receive a reply over that connection.
+	transport := &http.Transport{
+		ForceAttemptHTTP2: true,
+		DisableKeepAlives: true,
+		DialTLSContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dial(ctx, tlsConfig)
+		},
+	}
+	defer transport.CloseIdleConnections()
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, "https://"+tlsConfig.ServerName+"/", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := transport.RoundTrip(req)
 	if err != nil {
 		return fmt.Errorf("probe service mTLS: %w", err)
 	}
-	defer connection.Close()
-	if connection.ConnectionState().Version != tls.VersionTLS13 {
-		return fmt.Errorf("probe service mTLS did not negotiate TLS 1.3")
+	defer resp.Body.Close()
+	return verifyServiceConnection(resp.TLS, tlsConfig.Certificates[0].Certificate[0])
+}
+
+func verifyServiceConnection(state *tls.ConnectionState, clientDER []byte) error {
+	if state == nil || state.DidResume || state.Version != tls.VersionTLS13 || state.CurveID != tls.X25519MLKEM768 || len(state.VerifiedChains) == 0 {
+		return fmt.Errorf("service probe requires a fresh verified TLS 1.3 connection with X25519MLKEM768")
+	}
+	if len(state.LocalCertificate) == 0 || !bytes.Equal(state.LocalCertificate[0], clientDER) {
+		return fmt.Errorf("service probe did not present the published client identity")
+	}
+	// The issuer signs its leaves directly. During routine root rollover the
+	// chain must still contain only private service identities.
+	for _, chain := range state.VerifiedChains {
+		for _, cert := range chain {
+			if err := pki.ValidateCertificateProfile(cert, pki.ProfileServer); err != nil {
+				return fmt.Errorf("service probe peer: %w", err)
+			}
+		}
 	}
 	return nil
 }
@@ -295,9 +334,29 @@ func probeMTLS(ctx context.Context, client kubernetes.Interface, names Names, re
 	if port == 0 {
 		port = 10443
 	}
-	transport := &http.Transport{Proxy: nil, ForceAttemptHTTP2: false, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: pool, Certificates: []tls.Certificate{tlsCertificate}, NextProtos: []string{"http/1.1"}}}
+	if err := pki.ValidateLeaf(certificate, roots, pki.ProfileClient, time.Now()); err != nil {
+		return fmt.Errorf("validate node probe client: %w", err)
+	}
+	server, found := request.Publication.Materials["server"]
+	if !found {
+		return fmt.Errorf("mTLS publication has no server material")
+	}
+	transport := &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{
+		MinVersion:       tls.VersionTLS13,
+		MaxVersion:       tls.VersionTLS13,
+		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
+		RootCAs:          pool,
+		Certificates:     []tls.Certificate{tlsCertificate},
+		NextProtos:       []string{"http/1.1"},
+		VerifyPeerCertificate: func(rawCertificates [][]byte, _ [][]*x509.Certificate) error {
+			return verifyPeerFingerprint(rawCertificates, server.LeafFingerprint, "node")
+		},
+	}}
 	defer transport.CloseIdleConnections()
-	httpClient := &http.Client{Transport: transport, Timeout: 10 * time.Second}
+	httpClient := &http.Client{
+		Transport: transport, Timeout: 10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	for _, target := range request.Targets {
 		if target.Evidence["role"] != "server" {
 			continue
@@ -321,6 +380,9 @@ func probeMTLS(ctx context.Context, client kubernetes.Interface, names Names, re
 			return fmt.Errorf("probe %s: %w", target.ID, err)
 		}
 		_ = response.Body.Close()
+		if err := verifyServiceConnection(response.TLS, tlsCertificate.Certificate[0]); err != nil {
+			return fmt.Errorf("probe %s: %w", target.ID, err)
+		}
 		if response.StatusCode != http.StatusOK {
 			return fmt.Errorf("probe %s: /v2/status returned HTTP %d", target.ID, response.StatusCode)
 		}

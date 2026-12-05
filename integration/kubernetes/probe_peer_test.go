@@ -9,7 +9,7 @@ import (
 
 func TestVerifyWebhookPeerFingerprint(t *testing.T) {
 	now := time.Now().UTC()
-	root, err := pki.IssueRoot(pki.RootOptions{CommonName: "root", Validity: 365 * 24 * time.Hour, Now: now})
+	root, err := pki.IssueWebhookRoot(pki.RootOptions{CommonName: "root", Validity: 365 * 24 * time.Hour, Now: now})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -59,6 +59,40 @@ func TestIssueRootAndServerLeaf(t *testing.T) {
 	}
 }
 
+func TestSigningKeysFollowCertificatePurpose(t *testing.T) {
+	service := mustRoot(t, "service")
+	webhook, err := IssueWebhookRoot(RootOptions{CommonName: "webhook", Now: testNow})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		profile     Profile
+		root, other *RootMaterial
+		signature   x509.SignatureAlgorithm
+	}{
+		{ProfileServer, service, webhook, x509.MLDSA65},
+		{ProfileClient, service, webhook, x509.MLDSA65},
+		{ProfileWebhook, webhook, service, x509.ECDSAWithSHA256},
+	} {
+		t.Run(string(tc.profile), func(t *testing.T) {
+			opts := LeafOptions{CommonName: "test", Profile: tc.profile, DNSNames: []string{"test.svc"}, Now: testNow}
+			leaf, err := IssueLeaf(tc.root, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.root.Certificate.SignatureAlgorithm != tc.signature || leaf.Certificate.SignatureAlgorithm != tc.signature {
+				t.Fatalf("root and leaf signatures must both be %s", tc.signature)
+			}
+			if _, err := IssueLeaf(tc.other, opts); err == nil {
+				t.Fatal("accepted the other domain's signer")
+			}
+			if err := ValidateLeaf(leaf, []*x509.Certificate{tc.root.Certificate, tc.other.Certificate}, tc.profile, testNow); err == nil {
+				t.Fatal("accepted a trust bundle containing the other domain's root")
+			}
+		})
+	}
+}
+
 func TestProfilesHaveStrictSANRequirements(t *testing.T) {
 	root := mustRoot(t, "zeist profile root")
 	_, err := IssueLeaf(root, LeafOptions{CommonName: "webhook", Profile: ProfileWebhook, Now: testNow})

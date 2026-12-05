@@ -46,6 +46,9 @@ func (r Recoverer) Recover(ctx context.Context, domain rotation.Domain, confirme
 	if err := domain.Validate(); err != nil {
 		return rotation.Result{}, err
 	}
+	if err := validateWebhookDomain(domain); err != nil {
+		return rotation.Result{}, err
+	}
 	if r.Locker == nil {
 		return rotation.Result{}, fmt.Errorf("recovery lock is required")
 	}

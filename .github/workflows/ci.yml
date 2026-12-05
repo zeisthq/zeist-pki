@@ -28,12 +28,17 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
-          go-version: '1.26.10'
+          go-version: '1.27.4'
           cache: true
+
+      - name: Build pinned Go toolchain
+        run: |
+          bash hack/go-toolchain.sh "$RUNNER_TEMP/zeist-go"
+          printf '%s\n' "$RUNNER_TEMP/zeist-go/bin" >> "$GITHUB_PATH"
 
       - name: Verify module metadata
         run: |
-          test "$(go env GOVERSION)" = go1.26.10
+          test "$(go env GOVERSION)" = go1.28-a28ebaf5c59c
           go mod verify
           cd contract
           go mod verify
@@ -66,12 +71,17 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
-          go-version: '1.26.10'
+          go-version: '1.27.4'
           cache: true
+
+      - name: Build pinned Go toolchain
+        run: |
+          bash hack/go-toolchain.sh "$RUNNER_TEMP/zeist-go"
+          printf '%s\n' "$RUNNER_TEMP/zeist-go/bin" >> "$GITHUB_PATH"
 
       - name: Install Kubernetes 1.36 envtest assets
         run: |
-          test "$(go env GOVERSION)" = go1.26.10
+          test "$(go env GOVERSION)" = go1.28-a28ebaf5c59c
           echo "KUBEBUILDER_ASSETS=$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@v0.24.0 use -p path 1.36.2)" >> "$GITHUB_ENV"
 
       - name: Run envtest integration coverage

@@ -35,6 +35,7 @@ const (
 	activeCAKeyKey    = "active-ca.key"
 	candidateCAKey    = "candidate-ca.crt"
 	candidateCAKeyKey = "candidate-ca.key"
+	webhookDomainName = "webhook"
 
 	annotationDomain           = contractv1.DomainAnnotation
 	annotationGeneration       = contractv1.GenerationAnnotation
@@ -137,11 +138,17 @@ func (s StateStore) Load(ctx context.Context, domain string) (rotation.Versioned
 	if err := hydrateStateAuthorities(secret, &state); err != nil {
 		return rotation.VersionedState{}, err
 	}
+	if err := validateStateRootProfiles(domain, state); err != nil {
+		return rotation.VersionedState{}, err
+	}
 	return rotation.VersionedState{State: state, Version: stateVersion(secret.ResourceVersion)}, nil
 }
 
 // Save implements rotation.StateStore with Kubernetes resourceVersion fencing.
 func (s StateStore) Save(ctx context.Context, domain string, state rotation.State, version string) (rotation.VersionedState, error) {
+	if err := validateStateRootProfiles(domain, state); err != nil {
+		return rotation.VersionedState{}, err
+	}
 	data, err := json.Marshal(state)
 	if err != nil {
 		return rotation.VersionedState{}, fmt.Errorf("encode issuer state: %w", err)
@@ -440,6 +447,9 @@ type Discoverer struct {
 
 // Discover implements rotation.Discoverer.
 func (d Discoverer) Discover(ctx context.Context, domain rotation.Domain) ([]rotation.Target, error) {
+	if err := validateWebhookDomain(domain); err != nil {
+		return nil, err
+	}
 	switch domain.Profile {
 	case rotation.ProfileWebhook:
 		// The API-server canary is necessary but not sufficient: every Ready
@@ -633,7 +643,7 @@ func (p Publisher) Publish(ctx context.Context, publication rotation.Publication
 		return err
 	}
 	switch publication.Domain {
-	case "webhook":
+	case webhookDomainName:
 		if err := p.requireWebhookCanary(); err != nil {
 			return err
 		}
