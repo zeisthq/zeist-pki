@@ -130,10 +130,14 @@ func (i Issuer) guardEmptyWebhookTrust(ctx context.Context, name string) error {
 	return nil
 }
 
-// CreateRoot issues a new independent ECDSA P-256 root. StateStore persists
+// CreateRoot issues a new independent root for the domain. StateStore persists
 // its opaque authority before the reconciler requests any leaf issuance.
 func (i Issuer) CreateRoot(_ context.Context, domain rotation.Domain) (rotation.Root, error) {
-	material, err := pki.IssueRoot(pki.RootOptions{
+	issue := pki.IssueRoot
+	if domain.Profile == rotation.ProfileWebhook {
+		issue = pki.IssueWebhookRoot
+	}
+	material, err := issue(pki.RootOptions{
 		CommonName: "zeist-pki " + domain.Name + " private root",
 		Validity:   domain.Policy.RootValidity,
 		Now:        i.now(),
@@ -159,6 +163,11 @@ func (i Issuer) Issue(ctx context.Context, request rotation.IssueRequest) (rotat
 	_, trustCertificates, err := requestTrustRoots(request.TrustRoots)
 	if err != nil {
 		return rotation.Publication{}, err
+	}
+	for _, root := range trustCertificates {
+		if err := pki.ValidateCertificateProfile(root, domainCertificateProfile(request.Domain.Name)); err != nil {
+			return rotation.Publication{}, fmt.Errorf("trust root for %s: %w", request.Domain.Name, err)
+		}
 	}
 	trustBundle, err := pki.EncodeCertificatesPEM(trustCertificates...)
 	if err != nil {
@@ -701,6 +710,30 @@ func bundleFingerprint(certificates []*x509.Certificate) string {
 		_, _ = digest.Write([]byte{0})
 	}
 	return "sha256:" + hex.EncodeToString(digest.Sum(nil))
+}
+
+// The configuration reserves the webhook domain name for Kubernetes admission.
+func domainCertificateProfile(domain string) pki.Profile {
+	if domain == "webhook" {
+		return pki.ProfileWebhook
+	}
+	return pki.ProfileServer
+}
+
+func validateStateRootProfiles(domain string, state rotation.State) error {
+	for _, root := range []*rotation.Root{&state.Active, state.Candidate} {
+		if root == nil {
+			continue
+		}
+		cert, err := authorityCertificate(*root)
+		if err != nil {
+			return err
+		}
+		if err := pki.ValidateCertificateProfile(cert, domainCertificateProfile(domain)); err != nil {
+			return fmt.Errorf("issuer root for %s: %w", domain, err)
+		}
+	}
+	return nil
 }
 
 func hydrateStateAuthorities(secret *corev1.Secret, state *rotation.State) error {

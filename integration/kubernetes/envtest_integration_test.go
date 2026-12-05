@@ -62,7 +62,7 @@ func TestMain(m *testing.M) {
 func TestEnvtestStateStoreFencesSecretResourceVersion(t *testing.T) {
 	ctx := envtestContext(t)
 	namespace := createEnvtestNamespace(t, ctx, "pki-envtest-state")
-	root, err := pki.IssueRoot(pki.RootOptions{CommonName: "envtest state root", Validity: time.Hour})
+	root, err := pki.IssueWebhookRoot(pki.RootOptions{CommonName: "envtest state root", Validity: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}

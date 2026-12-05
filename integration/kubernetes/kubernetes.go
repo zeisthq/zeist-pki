@@ -137,11 +137,17 @@ func (s StateStore) Load(ctx context.Context, domain string) (rotation.Versioned
 	if err := hydrateStateAuthorities(secret, &state); err != nil {
 		return rotation.VersionedState{}, err
 	}
+	if err := validateStateRootProfiles(domain, state); err != nil {
+		return rotation.VersionedState{}, err
+	}
 	return rotation.VersionedState{State: state, Version: stateVersion(secret.ResourceVersion)}, nil
 }
 
 // Save implements rotation.StateStore with Kubernetes resourceVersion fencing.
 func (s StateStore) Save(ctx context.Context, domain string, state rotation.State, version string) (rotation.VersionedState, error) {
+	if err := validateStateRootProfiles(domain, state); err != nil {
+		return rotation.VersionedState{}, err
+	}
 	data, err := json.Marshal(state)
 	if err != nil {
 		return rotation.VersionedState{}, fmt.Errorf("encode issuer state: %w", err)

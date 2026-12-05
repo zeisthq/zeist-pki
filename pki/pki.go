@@ -1,12 +1,14 @@
 // Package pki provides the small, portable certificate primitives used by
 // zeist-pki. It deliberately only supports the private-root model used by the
-// rotation engine: ECDSA P-256 roots and directly-issued leaf certificates.
+// rotation engine. Service roots and leaves use ML-DSA-65. Admission webhooks use ECDSA P-256.
 package pki
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
@@ -102,7 +104,7 @@ type LeafOptions struct {
 // Callers must protect PrivateKeyPEM and must never publish it to consumers.
 type RootMaterial struct {
 	Certificate    *x509.Certificate
-	PrivateKey     *ecdsa.PrivateKey
+	PrivateKey     crypto.Signer
 	CertificatePEM []byte
 	PrivateKeyPEM  []byte
 }
@@ -112,13 +114,22 @@ type RootMaterial struct {
 // bundle explicitly with EncodeCertificatesPEM.
 type LeafMaterial struct {
 	Certificate    *x509.Certificate
-	PrivateKey     *ecdsa.PrivateKey
+	PrivateKey     crypto.Signer
 	CertificatePEM []byte
 	PrivateKeyPEM  []byte
 }
 
-// IssueRoot creates a self-signed ECDSA P-256 private root.
+// IssueRoot creates a service root for mutually authenticated TLS.
 func IssueRoot(options RootOptions) (*RootMaterial, error) {
+	return issueRoot(options, ProfileServer)
+}
+
+// IssueWebhookRoot creates the root for Kubernetes admission webhook certificates.
+func IssueWebhookRoot(options RootOptions) (*RootMaterial, error) {
+	return issueRoot(options, ProfileWebhook)
+}
+
+func issueRoot(options RootOptions, profile Profile) (*RootMaterial, error) {
 	subject, err := canonicalSubject(options.Subject, options.CommonName)
 	if err != nil {
 		return nil, err
@@ -128,7 +139,7 @@ func IssueRoot(options RootOptions) (*RootMaterial, error) {
 		return nil, fmt.Errorf("root validity: %w", err)
 	}
 	now := normalizedTime(options.Now)
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := generateKey(profile)
 	if err != nil {
 		return nil, fmt.Errorf("generate root key: %w", err)
 	}
@@ -136,7 +147,7 @@ func IssueRoot(options RootOptions) (*RootMaterial, error) {
 	if err != nil {
 		return nil, err
 	}
-	keyID, err := publicKeyID(&key.PublicKey)
+	keyID, err := publicKeyID(key.Public())
 	if err != nil {
 		return nil, err
 	}
@@ -150,9 +161,8 @@ func IssueRoot(options RootOptions) (*RootMaterial, error) {
 		IsCA:                  true,
 		SubjectKeyId:          keyID,
 		AuthorityKeyId:        keyID,
-		SignatureAlgorithm:    x509.ECDSAWithSHA256,
 	}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
 	if err != nil {
 		return nil, fmt.Errorf("create root certificate: %w", err)
 	}
@@ -170,7 +180,7 @@ func IssueRoot(options RootOptions) (*RootMaterial, error) {
 	return material, nil
 }
 
-// IssueLeaf creates an ECDSA P-256 leaf issued directly by issuer. The issuer
+// IssueLeaf creates a leaf issued directly by the root for its profile. The issuer
 // must be valid at the requested issuance time.
 func IssueLeaf(issuer *RootMaterial, options LeafOptions) (*LeafMaterial, error) {
 	if issuer == nil {
@@ -199,7 +209,10 @@ func IssueLeaf(issuer *RootMaterial, options LeafOptions) (*LeafMaterial, error)
 	if err := ValidateRoot(issuer, now); err != nil {
 		return nil, fmt.Errorf("issuer: %w", err)
 	}
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err := ValidateCertificateProfile(issuer.Certificate, options.Profile); err != nil {
+		return nil, fmt.Errorf("issuer: %w", err)
+	}
+	key, err := generateKey(options.Profile)
 	if err != nil {
 		return nil, fmt.Errorf("generate leaf key: %w", err)
 	}
@@ -207,7 +220,7 @@ func IssueLeaf(issuer *RootMaterial, options LeafOptions) (*LeafMaterial, error)
 	if err != nil {
 		return nil, err
 	}
-	keyID, err := publicKeyID(&key.PublicKey)
+	keyID, err := publicKeyID(key.Public())
 	if err != nil {
 		return nil, err
 	}
@@ -231,9 +244,8 @@ func IssueLeaf(issuer *RootMaterial, options LeafOptions) (*LeafMaterial, error)
 		IPAddresses:           cloneIPs(sans.IPAddresses),
 		SubjectKeyId:          keyID,
 		AuthorityKeyId:        append([]byte(nil), issuer.Certificate.SubjectKeyId...),
-		SignatureAlgorithm:    x509.ECDSAWithSHA256,
 	}
-	der, err := x509.CreateCertificate(rand.Reader, template, issuer.Certificate, &key.PublicKey, issuer.PrivateKey)
+	der, err := x509.CreateCertificate(rand.Reader, template, issuer.Certificate, key.Public(), issuer.PrivateKey)
 	if err != nil {
 		return nil, fmt.Errorf("create leaf certificate: %w", err)
 	}
@@ -289,7 +301,7 @@ func CanonicalSANs(dnsNames []string, ipAddresses []net.IP) (SANs, error) {
 	return SANs{DNSNames: dns, IPAddresses: ips}, nil
 }
 
-// ParseRootPEM parses a root certificate and matching ECDSA private key. It
+// ParseRootPEM parses a root certificate and matching private key. It
 // verifies structural root constraints but does not apply a clock check; use
 // ValidateRoot for an operational validity check.
 func ParseRootPEM(certificatePEM, privateKeyPEM []byte) (*RootMaterial, error) {
@@ -310,7 +322,7 @@ func ParseRootPEM(certificatePEM, privateKeyPEM []byte) (*RootMaterial, error) {
 	return material, nil
 }
 
-// ParseLeafPEM parses a leaf certificate and matching ECDSA private key. It
+// ParseLeafPEM parses a leaf certificate and matching private key. It
 // does not validate a profile, trust chain, or clock; use ValidateLeaf for
 // that operational check.
 func ParseLeafPEM(certificatePEM, privateKeyPEM []byte) (*LeafMaterial, error) {
@@ -335,13 +347,13 @@ func ValidateRoot(root *RootMaterial, at time.Time) error {
 }
 
 func validateRootKeyMaterial(root *RootMaterial) error {
-	if err := validateP256PrivateKey(root.PrivateKey); err != nil {
+	if err := validatePrivateKey(root.PrivateKey); err != nil {
 		return fmt.Errorf("root private key: %w", err)
 	}
-	if !publicKeysEqual(root.Certificate.PublicKey, &root.PrivateKey.PublicKey) {
+	if !publicKeysEqual(root.Certificate.PublicKey, root.PrivateKey.Public()) {
 		return errors.New("root certificate does not match private key")
 	}
-	expectedKeyID, err := publicKeyID(&root.PrivateKey.PublicKey)
+	expectedKeyID, err := publicKeyID(root.PrivateKey.Public())
 	if err != nil {
 		return err
 	}
@@ -363,13 +375,13 @@ func ValidateLeaf(leaf *LeafMaterial, roots []*x509.Certificate, profile Profile
 		return err
 	}
 	certificate := leaf.Certificate
-	if err := validateP256Certificate(certificate); err != nil {
+	if err := ValidateCertificateProfile(certificate, profile); err != nil {
 		return fmt.Errorf("leaf certificate: %w", err)
 	}
-	if err := validateP256PrivateKey(leaf.PrivateKey); err != nil {
+	if err := validatePrivateKey(leaf.PrivateKey); err != nil {
 		return fmt.Errorf("leaf private key: %w", err)
 	}
-	if !publicKeysEqual(certificate.PublicKey, &leaf.PrivateKey.PublicKey) {
+	if !publicKeysEqual(certificate.PublicKey, leaf.PrivateKey.Public()) {
 		return errors.New("leaf certificate does not match private key")
 	}
 	expectedLeafKeyID, err := publicKeyID(certificate.PublicKey)
@@ -382,7 +394,7 @@ func ValidateLeaf(leaf *LeafMaterial, roots []*x509.Certificate, profile Profile
 	if certificate.Version != 3 || certificate.SerialNumber == nil || certificate.SerialNumber.Sign() <= 0 || certificate.SerialNumber.BitLen() > 128 || !certificate.NotAfter.After(certificate.NotBefore) {
 		return errors.New("leaf certificate has an invalid serial number")
 	}
-	if certificate.SignatureAlgorithm != x509.ECDSAWithSHA256 || certificate.KeyUsage != x509.KeyUsageDigitalSignature || !certificate.BasicConstraintsValid || certificate.IsCA || certificate.MaxPathLen != -1 || certificate.MaxPathLenZero {
+	if certificate.KeyUsage != x509.KeyUsageDigitalSignature || !certificate.BasicConstraintsValid || certificate.IsCA || certificate.MaxPathLen != -1 || certificate.MaxPathLenZero {
 		return errors.New("leaf certificate has invalid CA or key-usage constraints")
 	}
 	if len(certificate.ExtKeyUsage) != 1 || certificate.ExtKeyUsage[0] != spec.usage || len(certificate.UnknownExtKeyUsage) != 0 {
@@ -409,8 +421,8 @@ func ValidateLeaf(leaf *LeafMaterial, roots []*x509.Certificate, profile Profile
 	rootPool := x509.NewCertPool()
 	var issuingRoot *x509.Certificate
 	for _, root := range roots {
-		if root == nil {
-			continue
+		if err := ValidateCertificateProfile(root, profile); err != nil {
+			return fmt.Errorf("trust root: %w", err)
 		}
 		if err := validateRootCertificate(root, now); err != nil {
 			continue
@@ -481,9 +493,9 @@ func ParseCertificatesPEM(data []byte) ([]*x509.Certificate, error) {
 	return certificates, nil
 }
 
-// ParsePrivateKeyPEM parses exactly one unencrypted ECDSA P-256 private key.
+// ParsePrivateKeyPEM parses one unencrypted service or webhook private key.
 // Both SEC 1 (EC PRIVATE KEY) and PKCS #8 (PRIVATE KEY) encoding are accepted.
-func ParsePrivateKeyPEM(data []byte) (*ecdsa.PrivateKey, error) {
+func ParsePrivateKeyPEM(data []byte) (crypto.Signer, error) {
 	remaining := bytes.TrimSpace(data)
 	if len(remaining) == 0 {
 		return nil, errors.New("private key PEM is empty")
@@ -495,7 +507,7 @@ func ParsePrivateKeyPEM(data []byte) (*ecdsa.PrivateKey, error) {
 	if len(block.Headers) != 0 {
 		return nil, errors.New("encrypted or header-bearing private keys are not supported")
 	}
-	var key *ecdsa.PrivateKey
+	var key crypto.Signer
 	var err error
 	switch block.Type {
 	case "EC PRIVATE KEY":
@@ -505,9 +517,9 @@ func ParsePrivateKeyPEM(data []byte) (*ecdsa.PrivateKey, error) {
 		parsed, err = x509.ParsePKCS8PrivateKey(block.Bytes)
 		if err == nil {
 			var ok bool
-			key, ok = parsed.(*ecdsa.PrivateKey)
+			key, ok = parsed.(crypto.Signer)
 			if !ok {
-				return nil, errors.New("private key is not ECDSA")
+				return nil, errors.New("private key is not a signer")
 			}
 		}
 	default:
@@ -516,27 +528,26 @@ func ParsePrivateKeyPEM(data []byte) (*ecdsa.PrivateKey, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse private key: %w", err)
 	}
-	if err := validateP256PrivateKey(key); err != nil {
+	if err := validatePrivateKey(key); err != nil {
 		return nil, err
 	}
 	return key, nil
 }
 
-// ParseKeyPairPEM parses a single certificate and matching ECDSA P-256
-// private key.
-func ParseKeyPairPEM(certificatePEM, privateKeyPEM []byte) (*x509.Certificate, *ecdsa.PrivateKey, error) {
+// ParseKeyPairPEM parses a single certificate and matching private key.
+func ParseKeyPairPEM(certificatePEM, privateKeyPEM []byte) (*x509.Certificate, crypto.Signer, error) {
 	certificate, err := ParseCertificatePEM(certificatePEM)
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := validateP256Certificate(certificate); err != nil {
+	if err := validateSigningCertificate(certificate); err != nil {
 		return nil, nil, fmt.Errorf("certificate: %w", err)
 	}
 	key, err := ParsePrivateKeyPEM(privateKeyPEM)
 	if err != nil {
 		return nil, nil, err
 	}
-	if !publicKeysEqual(certificate.PublicKey, &key.PublicKey) {
+	if !publicKeysEqual(certificate.PublicKey, key.Public()) {
 		return nil, nil, errors.New("certificate does not match private key")
 	}
 	return certificate, key, nil
@@ -567,10 +578,9 @@ func EncodeCertificatesPEM(certificates ...*x509.Certificate) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// EncodePrivateKeyPEM returns an unencrypted PKCS #8 PEM encoding. The key
-// must be ECDSA P-256.
-func EncodePrivateKeyPEM(key *ecdsa.PrivateKey) ([]byte, error) {
-	if err := validateP256PrivateKey(key); err != nil {
+// EncodePrivateKeyPEM returns the unencrypted PKCS #8 encoding of a service or webhook key.
+func EncodePrivateKeyPEM(key crypto.Signer) ([]byte, error) {
+	if err := validatePrivateKey(key); err != nil {
 		return nil, err
 	}
 	der, err := x509.MarshalPKCS8PrivateKey(key)
@@ -640,7 +650,7 @@ func (profile profileDetails) validateSANs(sans SANs) error {
 	return nil
 }
 
-func newRootMaterial(certificate *x509.Certificate, key *ecdsa.PrivateKey) (*RootMaterial, error) {
+func newRootMaterial(certificate *x509.Certificate, key crypto.Signer) (*RootMaterial, error) {
 	certificatePEM, err := EncodeCertificatePEM(certificate)
 	if err != nil {
 		return nil, err
@@ -652,7 +662,7 @@ func newRootMaterial(certificate *x509.Certificate, key *ecdsa.PrivateKey) (*Roo
 	return &RootMaterial{Certificate: certificate, PrivateKey: key, CertificatePEM: certificatePEM, PrivateKeyPEM: privateKeyPEM}, nil
 }
 
-func newLeafMaterial(certificate *x509.Certificate, key *ecdsa.PrivateKey) (*LeafMaterial, error) {
+func newLeafMaterial(certificate *x509.Certificate, key crypto.Signer) (*LeafMaterial, error) {
 	certificatePEM, err := EncodeCertificatePEM(certificate)
 	if err != nil {
 		return nil, err
@@ -668,7 +678,7 @@ func validateRootCertificate(certificate *x509.Certificate, at time.Time) error 
 	if certificate == nil {
 		return errors.New("root certificate is required")
 	}
-	if err := validateP256Certificate(certificate); err != nil {
+	if err := validateSigningCertificate(certificate); err != nil {
 		return fmt.Errorf("root certificate: %w", err)
 	}
 	if strings.TrimSpace(certificate.Subject.CommonName) == "" || certificate.Subject.String() != certificate.Issuer.String() {
@@ -677,7 +687,7 @@ func validateRootCertificate(certificate *x509.Certificate, at time.Time) error 
 	if certificate.Version != 3 || certificate.SerialNumber == nil || certificate.SerialNumber.Sign() <= 0 || certificate.SerialNumber.BitLen() > 128 || !certificate.NotAfter.After(certificate.NotBefore) {
 		return errors.New("root certificate has an invalid serial number")
 	}
-	if certificate.SignatureAlgorithm != x509.ECDSAWithSHA256 || !certificate.BasicConstraintsValid || !certificate.IsCA || certificate.MaxPathLen != -1 || certificate.MaxPathLenZero {
+	if !certificate.BasicConstraintsValid || !certificate.IsCA || certificate.MaxPathLen != -1 || certificate.MaxPathLenZero {
 		return errors.New("root certificate has invalid CA constraints")
 	}
 	requiredUsage := x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign | x509.KeyUsageCRLSign
@@ -709,18 +719,59 @@ func validateRootCertificate(certificate *x509.Certificate, at time.Time) error 
 	return nil
 }
 
-func validateP256Certificate(certificate *x509.Certificate) error {
-	if certificate == nil {
+func generateKey(profile Profile) (crypto.Signer, error) {
+	if profile == ProfileWebhook {
+		return ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	}
+	return mldsa.GenerateKey(mldsa.MLDSA65())
+}
+
+// ValidateCertificateProfile checks the subject key and issuer signature for the TLS role.
+// The caller separately verifies the certificate chain and its use.
+func ValidateCertificateProfile(cert *x509.Certificate, profile Profile) error {
+	if cert == nil {
 		return errors.New("certificate is required")
 	}
-	key, ok := certificate.PublicKey.(*ecdsa.PublicKey)
-	if !ok {
-		return errors.New("certificate public key is not ECDSA")
-	}
-	if certificate.PublicKeyAlgorithm != x509.ECDSA || key.Curve != elliptic.P256() {
-		return errors.New("certificate public key is not ECDSA P-256")
+	switch profile {
+	case ProfileWebhook:
+		key, ok := cert.PublicKey.(*ecdsa.PublicKey)
+		if !ok || key == nil || key.X == nil || key.Y == nil || key.Curve != elliptic.P256() ||
+			cert.PublicKeyAlgorithm != x509.ECDSA || cert.SignatureAlgorithm != x509.ECDSAWithSHA256 {
+			return errors.New("admission webhook certificates require ECDSA P-256 with SHA-256")
+		}
+	case ProfileServer, ProfileClient:
+		key, ok := cert.PublicKey.(*mldsa.PublicKey)
+		if !ok || !isServiceKey(key) || cert.PublicKeyAlgorithm != x509.MLDSA || cert.SignatureAlgorithm != x509.MLDSA65 {
+			return errors.New("service certificates require ML-DSA-65 keys and signatures")
+		}
+	default:
+		return fmt.Errorf("%w %q", ErrInvalidProfile, profile)
 	}
 	return nil
+}
+
+func isServiceKey(key *mldsa.PublicKey) bool {
+	// Parameters requires an initialized public key.
+	return key != nil && !key.Equal(&mldsa.PublicKey{}) && key.Parameters() == mldsa.MLDSA65()
+}
+
+func validateSigningCertificate(cert *x509.Certificate) error {
+	if cert != nil && cert.PublicKeyAlgorithm == x509.ECDSA {
+		return ValidateCertificateProfile(cert, ProfileWebhook)
+	}
+	return ValidateCertificateProfile(cert, ProfileServer)
+}
+
+func validatePrivateKey(key crypto.Signer) error {
+	switch key := key.(type) {
+	case *ecdsa.PrivateKey:
+		return validateP256PrivateKey(key)
+	case *mldsa.PrivateKey:
+		if key != nil && isServiceKey(key.PublicKey()) {
+			return nil
+		}
+	}
+	return errors.New("unsupported private signing key")
 }
 
 func validateP256PrivateKey(key *ecdsa.PrivateKey) error {
@@ -808,19 +859,9 @@ func publicKeyID(publicKey any) ([]byte, error) {
 	return append([]byte(nil), sum[:]...), nil
 }
 
-func publicKeysEqual(first, second any) bool {
-	firstKey, ok := first.(*ecdsa.PublicKey)
-	if !ok {
-		return false
-	}
-	secondKey, ok := second.(*ecdsa.PublicKey)
-	if !ok {
-		return false
-	}
-	if firstKey.Curve == nil || secondKey.Curve == nil || firstKey.X == nil || firstKey.Y == nil || secondKey.X == nil || secondKey.Y == nil {
-		return false
-	}
-	return firstKey.Curve == secondKey.Curve && firstKey.X.Cmp(secondKey.X) == 0 && firstKey.Y.Cmp(secondKey.Y) == 0
+func publicKeysEqual(first, second crypto.PublicKey) bool {
+	key, ok := first.(interface{ Equal(crypto.PublicKey) bool })
+	return ok && key.Equal(second)
 }
 
 func validityOrDefault(validity, fallback time.Duration) (time.Duration, error) {

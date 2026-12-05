@@ -14,7 +14,7 @@ operation instead of a shell-script event.
 
 ## What it does
 
-- Issues ECDSA P-256 private roots and profile-constrained leaves.
+- Issues ML-DSA-65 roots and leaves for private services. Kubernetes admission webhooks use ECDSA P-256.
 - Renews leaves before expiry and reissues them when canonical identities
   change.
 - Performs staged root rollover with dual trust, activation evidence, and a

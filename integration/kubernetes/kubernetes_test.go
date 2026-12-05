@@ -23,7 +23,7 @@ import (
 func TestStateStoreFencesConflictingWrites(t *testing.T) {
 	client := fake.NewSimpleClientset()
 	store := StateStore{Client: client, Namespace: "system"}
-	root, err := pki.IssueRoot(pki.RootOptions{CommonName: "test root", Validity: time.Hour})
+	root, err := pki.IssueWebhookRoot(pki.RootOptions{CommonName: "test root", Validity: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,6 +47,32 @@ func TestStateStoreFencesConflictingWrites(t *testing.T) {
 	}
 	if _, err := store.Save(context.Background(), "webhook", state, loaded.Version); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPrivateStateRejectsClassicalAuthority(t *testing.T) {
+	ctx := context.Background()
+	client := fake.NewSimpleClientset()
+	store := StateStore{Client: client, Namespace: "system"}
+	classical, err := pki.IssueWebhookRoot(pki.RootOptions{CommonName: "existing ECDSA issuer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := rotation.State{Active: rootFromMaterial(classical)}
+	if _, err := store.Save(ctx, "webhook", state, ""); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := client.CoreV1().Secrets(store.Namespace).Get(ctx, StateSecretName("webhook"), metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved.Name = StateSecretName("mtls")
+	saved.ResourceVersion = ""
+	if _, err := client.CoreV1().Secrets(store.Namespace).Create(ctx, saved, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Load(ctx, "mtls"); err == nil {
+		t.Fatal("accepted pre-cutover service issuer")
 	}
 }
 

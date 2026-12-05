@@ -34,15 +34,20 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
-          go-version: '1.26.10'
+          go-version: '1.27.4'
           cache: true
+
+      - name: Build pinned Go toolchain
+        run: |
+          bash hack/go-toolchain.sh "$RUNNER_TEMP/zeist-go"
+          printf '%s\n' "$RUNNER_TEMP/zeist-go/bin" >> "$GITHUB_PATH"
 
       - name: Require a mainline release tag
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
 
       - name: Test tagged source
         run: |
-          test "$(go env GOVERSION)" = go1.26.10
+          test "$(go env GOVERSION)" = go1.28-a28ebaf5c59c
           go test ./...
           cd contract
           go test ./...
@@ -63,7 +68,7 @@ jobs:
             CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" \
               go build -trimpath -buildvcs=true -ldflags="-s -w" \
               -o "${stage}/zeist-pki" ./cmd/zeist-pki
-            test "$(go version "${stage}/zeist-pki")" = "${stage}/zeist-pki: go1.26.10"
+            test "$(go version "${stage}/zeist-pki")" = "${stage}/zeist-pki: go1.28-a28ebaf5c59c"
             cp LICENSE "${stage}/LICENSE"
             tar --owner=0 --group=0 --numeric-owner \
               --mtime="@${SOURCE_DATE_EPOCH:-0}" \

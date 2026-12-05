@@ -1,11 +1,15 @@
 package kubernetes
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -206,6 +210,63 @@ func TestServiceMTLSIssuancePublicationDiscoveryAndProbe(t *testing.T) {
 	}
 }
 
+// gRPC services require HTTP/2. A successful HTTP response alone would also
+// allow a server that accidentally stopped requesting client certificates.
+func TestServiceProbeHTTP2VerifiesClientAuthentication(t *testing.T) {
+	root, err := pki.IssueRoot(pki.RootOptions{CommonName: "test root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(root.Certificate)
+	makeCert := func(profile pki.Profile) tls.Certificate {
+		t.Helper()
+		leaf, err := pki.IssueLeaf(root, pki.LeafOptions{CommonName: "test", Profile: profile, DNSNames: []string{"test.svc"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert, err := tls.X509KeyPair(leaf.CertificatePEM, leaf.PrivateKeyPEM)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cert
+	}
+	serverCert, clientCert := makeCert(pki.ProfileServer), makeCert(pki.ProfileClient)
+	clientConfig := &tls.Config{
+		MinVersion: tls.VersionTLS13, ServerName: "test.svc", RootCAs: pool, Certificates: []tls.Certificate{clientCert},
+		NextProtos: []string{"h2"}, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
+	}
+	for _, auth := range []tls.ClientAuthType{tls.RequireAndVerifyClientCert, tls.NoClientCert} {
+		t.Run(auth.String(), func(t *testing.T) {
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.ProtoMajor != 2 || r.Method != http.MethodHead {
+					t.Errorf("received %s %s", r.Proto, r.Method)
+				}
+				w.WriteHeader(http.StatusNotFound)
+			}))
+			server.EnableHTTP2 = true
+			server.TLS = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{serverCert}, ClientAuth: auth, ClientCAs: pool}
+			server.StartTLS()
+			defer server.Close()
+			err := probeServiceTLSWithDial(t.Context(), clientConfig, func(ctx context.Context, cfg *tls.Config) (*tls.Conn, error) {
+				conn, err := net.Dial("tcp", server.Listener.Addr().String())
+				if err != nil {
+					return nil, err
+				}
+				c := tls.Client(conn, cfg)
+				if err := c.HandshakeContext(ctx); err != nil {
+					_ = conn.Close()
+					return nil, err
+				}
+				return c, nil
+			})
+			if (err == nil) != (auth == tls.RequireAndVerifyClientCert) {
+				t.Fatalf("probe returned %v for %v", err, auth)
+			}
+		})
+	}
+}
+
 func TestServicePodProbePortUsesServiceTargetPort(t *testing.T) {
 	ctx := context.Background()
 	pod := readyServicePod("servers", "broker", "broker-uid", nil)
@@ -324,7 +385,13 @@ func startMTLSPipe(t *testing.T, secret *corev1.Secret) (func(context.Context, *
 	result := make(chan error, 1)
 	go func() {
 		err := server.Handshake()
-		_ = server.Close()
+		if err == nil {
+			_, err = http.ReadRequest(bufio.NewReader(server))
+		}
+		if err == nil {
+			_, err = io.WriteString(server, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+		}
+		_ = serverSide.Close()
 		result <- err
 	}()
 	return func(ctx context.Context, config *tls.Config) (*tls.Conn, error) {

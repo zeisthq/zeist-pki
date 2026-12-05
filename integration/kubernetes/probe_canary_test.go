@@ -18,11 +18,11 @@ import (
 
 func TestProbeWebhookRejectsCandidateSecretBeforeDryRun(t *testing.T) {
 	now := time.Now().UTC()
-	active, err := pki.IssueRoot(pki.RootOptions{CommonName: "active", Validity: 365 * 24 * time.Hour, Now: now})
+	active, err := pki.IssueWebhookRoot(pki.RootOptions{CommonName: "active", Validity: 365 * 24 * time.Hour, Now: now})
 	if err != nil {
 		t.Fatal(err)
 	}
-	candidate, err := pki.IssueRoot(pki.RootOptions{CommonName: "candidate", Validity: 365 * 24 * time.Hour, Now: now})
+	candidate, err := pki.IssueWebhookRoot(pki.RootOptions{CommonName: "candidate", Validity: 365 * 24 * time.Hour, Now: now})
 	if err != nil {
 		t.Fatal(err)
 	}
